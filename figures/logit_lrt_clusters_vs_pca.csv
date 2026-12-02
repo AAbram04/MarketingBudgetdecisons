@@ -1,0 +1,3 @@
+term,df.residual,residual.deviance,df,deviance,p.value
+..y ~ PC1 + PC2 + PC3,1742,1110.4845749812177,NA,NA,NA
+..y ~ PC1 + PC2 + PC3 + cluster_cluster_2 + cluster_cluster_3,1740,1101.5889019478063,2,8.895673033411413,0.011703860706358841

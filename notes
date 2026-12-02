@@ -1,0 +1,49 @@
+part 3
+avg_basket combo of two features not needed
+category count seems to be unessarcy as indidcual itiems are departments should cover it
+k=3 little high on elbow but good width and consistent
+run with pca true and false
+3 clusters 
+3 rarer shoppers small with smaller more specified purchases, want specific itiem
+2 Average consumer in most metrics more consisntent shopping than 3 and bigger basket
+1 frequency shopper slightly larger basket much more diverse products much more frequent shopping
+significant increase in spending
+
+notes
+Product_diversity(dept cat etc) and frequency change the most across
+PC1 relativley strong predictor of return shoppers
+
+about 85% return precison of 85% would be useless
+35% when false postitives starts to rise and false negative begin to appear a bit later.
+40% potential cutoff 
+above about 63% amount of returned grows greatly
+40% more liberal on spending more likley to spend of returner
+60% more conservative on spending more likley to miss out on someone who could come back
+
+Possible leakage in a mild form. PCA and k-means were fit on all households, but they never used the outcome, so retained doesn't leak. A stricter design would fit them on training households only. This is worth a sentence in your methods.
+
+budgeting for customers, 
+cluster one already loyal keep loyal
+Recency and frequency have strongest effect on becoming returning customers'
+introduce rewards programs for high value customers so they keep coming back, reach out if dip in frequency noted
+more frequcny would create more likley to be recent,
+clusters useful want poeple to become stay 1
+
+for cluster 2 encurage more usage, adversize vereity and encurage discounts for cross promotion (while not indepndtly valueable may help mpve from cluster 2 to cluster 1)
+Most spending here as they are the ones who are most inconsitent and likley to be flipped
+
+for cluster three encurage more spending and awareness but not super valueble as they are generally unlikely to return
+
+Here are both 7.2 tables, based on your notes, the segment names we drafted, and what the model showed.
+
+Strategic framework
+Segment type	Strategic goal	Possible budget logic
+Cluster 1: Frequent Variety Shoppers (high-value, loyal)	Protect and keep them. They already shop often, and recency and frequency were the strongest predictors of returning in the model.	Moderate, efficient investment. Fund a frequency rewards program (for example, a reward for 5 purchases in a month) and reach out when a customer's visit frequency dips. Avoid broad discounts, since these customers already return, so rewards should go to sustained shopping.
+Cluster 2: Steady Mainstream Shoppers (middle, growth)	Grow them: encourage more frequent visits and wider variety to move them toward Cluster 1 behavior.	Largest allocation. They are the most inconsistent group, so extra spending is most likely to change what they do. Fund the same rewards program, advertising of product variety, and cross-promotion discounts on departments they don't buy from yet. Those discounts may not pay for themselves on their own, but they may help move customers up to Cluster 1.
+Cluster 3: Occasional Specific-Item Shoppers (low-value, unlikely to return)	Control costs: build awareness and encourage some extra spending without heavy investment.	Smallest allocation. Use low-cost, mostly automated communication, such as awareness messages and offers on items they already buy. The model shows they have the lowest odds of returning, so avoid expensive outreach.
+Example budget allocation
+Tier	Example allocation	Reasoning
+Protect: Cluster 1	$300,000 (30%)	Fund the rewards program and early-warning outreach for the group with the highest odds of returning. The goal is keeping them, not winning them.
+Grow: Cluster 2	$600,000 (60%)	They sit in the uncertain middle, with about one-third of Cluster 1's odds of returning, so marketing has the most room to tip their behavior. Recency and frequency, the strongest predictors, are exactly what the rewards target.
+Low-touch: Cluster 3	$100,000 (10%)	Lowest odds of returning (under one-third of Cluster 1's) and lower value, so limit to inexpensive contact rather than zero.
+Total	$1,000,000	

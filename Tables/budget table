@@ -1,0 +1,77 @@
+================================================================================
+PART 7.3: $1,000,000 MARKETING BUDGET ALLOCATION
+================================================================================
+
+SUMMARY OVERVIEW
+--------------------------------------------------------------------------------
+Segment                                    Customers  Return Rate  Median Spend  Allocation  % Budget  $/Customer
+-----------------------------------------------------------------------------------------------------------------
+Cluster 1: Frequent Variety Shoppers             904        97.2%       $123.75    $300,000       30%     $331.86
+Cluster 2: Steady Mainstream Shoppers            898        88.1%        $35.74    $600,000       60%     $668.15
+Cluster 3: Occasional Specific-Item Shoppers     526        62.4%         $7.20    $100,000       10%     $190.11
+-----------------------------------------------------------------------------------------------------------------
+TOTAL                                          2,328        85.9%        $47.62  $1,000,000      100%     $429.55
+-----------------------------------------------------------------------------------------------------------------
+
+
+DETAILED SEGMENT BREAKDOWN
+================================================================================
+
+1. CLUSTER 1: FREQUENT VARIETY SHOPPERS
+--------------------------------------------------------------------------------
+   Customers:             904 (38.8% of total)
+   Predicted Return Rate: 97.2%
+   Median Spend:          $123.75
+   Budget Allocation:     $300,000 (30% of budget | $331.86 per customer)
+
+   Marketing Action:
+     Frequency rewards program (e.g., a reward for 5 trips per month), early 
+     access to new products, and automated outreach when visit frequency dips; 
+     avoid broad discounting.
+
+   Justification:
+     Moderate, efficient investment to protect and retain the highest-value 
+     segment ($123.75 median spend; 97.2% predicted return rate). Because 
+     recency and frequency were the strongest predictors of retention, spend 
+     focuses on rewarding existing loyalty and catching visit-frequency dips 
+     early rather than subsidizing purchases they would make anyway.
+
+
+2. CLUSTER 2: STEADY MAINSTREAM SHOPPERS
+--------------------------------------------------------------------------------
+   Customers:             898 (38.6% of total)
+   Predicted Return Rate: 88.1%
+   Median Spend:          $35.74
+   Budget Allocation:     $600,000 (60% of budget | $668.15 per customer)
+
+   Marketing Action:
+     Frequency rewards program, advertising highlighting product variety, and 
+     cross-promotion discounts in departments they do not currently shop.
+
+   Justification:
+     Largest allocation ($668.15 per household) because this is the most 
+     inconsistent group, sitting between high-frequency loyalists and occasional 
+     shoppers (88.1% predicted return rate; $35.74 median spend) with roughly 
+     one-third of Cluster 1's odds of returning. Marketing spend targets 
+     recency, frequency, and variety to convert their steady routine into 
+     Cluster 1 behavior.
+
+
+3. CLUSTER 3: OCCASIONAL SPECIFIC-ITEM SHOPPERS
+--------------------------------------------------------------------------------
+   Customers:             526 (22.6% of total)
+   Predicted Return Rate: 62.4%
+   Median Spend:          $7.20
+   Budget Allocation:     $100,000 (10% of budget | $190.11 per customer)
+
+   Marketing Action:
+     Low-cost, automated awareness messages, restock reminders, and targeted 
+     offers on specific items they already buy.
+
+   Justification:
+     Smallest allocation ($190.11 per household) to control costs. Because 
+     these households have the lowest predicted return rate (62.4%, under 
+     one-third of Cluster 1's odds of returning) and lowest historical spend 
+     ($7.20 median), heavy outreach is inefficient; a modest automated budget 
+     maintains light contact rather than dropping them to zero.
+================================================================================

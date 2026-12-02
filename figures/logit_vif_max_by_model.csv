@@ -1,0 +1,6 @@
+model,max_vif
+1. Original variables (baseline),4.953627512264742
+2. PCA scores only,1.0007936443730525
+3. Clusters only,1.2329794327332415
+4. Original variables + clusters,7.7689109045332465
+5. PCA scores + clusters,8.303446875498395

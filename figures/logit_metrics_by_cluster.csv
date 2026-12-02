@@ -1,0 +1,4 @@
+cluster,n_test,observed_return,mean_pred_prob,roc_auc,accuracy,sensitivity,specificity
+1,234,0.996,0.971,0.245,0.996,1,0
+2,230,0.848,0.88,0.671,0.848,1,0
+3,118,0.602,0.61,0.647,0.61,0.944,0.106

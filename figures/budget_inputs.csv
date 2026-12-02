@@ -1,0 +1,4 @@
+cluster,n_customers,pct_customers,predicted_return_rate,observed_return_rate,pct_uncertain_middle,median_spend,mean_spend,total_spend,share_of_total_spend
+1,904,0.388,0.972,0.988,0,123.75,146.1,132074.19,0.765
+2,898,0.386,0.881,0.862,0.037,35.74,40.07,35983.07,0.208
+3,526,0.226,0.624,0.625,0.658,7.2,8.63,4540.16,0.026

@@ -1,0 +1,3 @@
+term,df.residual,residual.deviance,df,deviance,p.value
+..y ~ recency + frequency + avg_basket + department_count,1741,1109.2513033203882,NA,NA,NA
+..y ~ recency + frequency + avg_basket + department_count + cluster_cluster_2 + cluster_cluster_3,1739,1100.777053126687,2,8.47425019370121,0.014449071871239469

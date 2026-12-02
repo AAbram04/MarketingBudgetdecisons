@@ -1,0 +1,3 @@
+.metric,.estimator,mean,n,std_err,.config
+accuracy,binary,0.8550907824843207,5,0.0032879167962345038,pre0_mod0_post0
+roc_auc,binary,0.8253012090187245,5,0.017850302307324505,pre0_mod0_post0

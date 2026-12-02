@@ -1,0 +1,6 @@
+.metric,.estimator,.estimate
+accuracy,binary,0.8591065292096219
+sens,binary,0.9919839679358717
+spec,binary,0.060240963855421686
+precision,binary,0.8638743455497382
+f_meas,binary,0.9235074626865671

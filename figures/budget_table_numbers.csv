@@ -1,0 +1,5 @@
+Segment,Customers,Predicted return rate,Value measure (median spend),Allocation,Percent of budget,Budget per customer
+Cluster 1: Frequent Variety Shoppers,904,97.2%,$123.75,"$300,000",30%,$331.86
+Cluster 2: Steady Mainstream Shoppers,898,88.1%,$35.74,"$600,000",60%,$668.15
+Cluster 3: Occasional Specific-Item Shoppers,526,62.4%,$7.20,"$100,000",10%,$190.11
+Total,2328,85.9%,$47.62,"$1,000,000",100%,$429.55

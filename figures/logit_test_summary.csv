@@ -1,0 +1,2 @@
+cutoff,accuracy_pct,majority_guess_pct,roc_auc
+0.4,85.9,85.7,0.8425284303546853

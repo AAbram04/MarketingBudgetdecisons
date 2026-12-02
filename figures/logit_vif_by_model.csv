@@ -1,0 +1,21 @@
+model,variable,vif
+1. Original variables (baseline),frequency,4.953627512264742
+1. Original variables (baseline),department_count,4.6274440893520215
+1. Original variables (baseline),recency,1.7094623361042651
+1. Original variables (baseline),avg_basket,1.1982458760590058
+2. PCA scores only,PC2,1.0007936443730525
+2. PCA scores only,PC3,1.0006839430295986
+2. PCA scores only,PC1,1.0001100079419132
+3. Clusters only,cluster_cluster_2,1.2329794327332415
+3. Clusters only,cluster_cluster_3,1.23297943273324
+4. Original variables + clusters,cluster_cluster_3,7.7689109045332465
+4. Original variables + clusters,frequency,7.238374850597575
+4. Original variables + clusters,department_count,5.031892140296704
+4. Original variables + clusters,cluster_cluster_2,3.1401423443967142
+4. Original variables + clusters,recency,1.773941930375337
+4. Original variables + clusters,avg_basket,1.2765379979393925
+5. PCA scores + clusters,cluster_cluster_3,8.303446875498395
+5. PCA scores + clusters,PC1,6.7670061266847465
+5. PCA scores + clusters,cluster_cluster_2,3.2290807494997082
+5. PCA scores + clusters,PC2,1.0224617377657301
+5. PCA scores + clusters,PC3,1.0133527898709702
