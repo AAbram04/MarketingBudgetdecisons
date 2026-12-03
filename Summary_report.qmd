@@ -1,0 +1,1052 @@
+---
+title: "Project 3: Customer Segmentation, Retention Modeling, and Marketing Allocation"
+subtitle: 'Using PCA, k-means clustering, and logistic regression to make a \$1 million marketing decision'
+author: "Adam Abramyan"
+date: 12/2/2026
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-title: "Contents"
+    theme: cosmo
+    embed-resources: true
+    fig-width: 7.5
+    fig-height: 4.8
+    fig-align: center
+    fig-dpi: 120
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{=html}
+<style>
+  table { font-size: 0.88rem; }
+  .callout { margin-top: 1rem; }
+</style>
+```
+
+```{r}
+#| label: run-scripts
+#| include: false
+
+# -----------------------------------------------------------------------------
+# This report does not re-implement the analysis. It runs the project scripts
+# (03, 05, 06, 07; each one sources 02_pca.R, which sources 01_build_customer_data.R)
+# and reports what they compute. Each script is run in its OWN environment so
+# that, for example, 06's numeric `cutoff` does not overwrite 01's date `cutoff`.
+# Keep this .qmd in the project root, next to the scripts.
+# -----------------------------------------------------------------------------
+library(tidyverse)
+library(tidymodels)
+library(factoextra)
+library(knitr)
+
+run_script <- function(file, env) {
+  invisible(capture.output(
+    suppressWarnings(suppressMessages(source(file, local = env)))
+  ))
+}
+
+env03 <- new.env(parent = globalenv())   # k-means diagnostics (Part 4)
+env05 <- new.env(parent = globalenv())   # segment table (Part 5)
+env06 <- new.env(parent = globalenv())   # logistic regression (Part 6)
+env07 <- new.env(parent = globalenv())   # budget inputs (Part 7)
+env05$View <- function(...) invisible(NULL)  # View() cannot open a window while rendering
+
+run_script("03_kmeans.R", env03)
+run_script("05_segment_table.R", env05)
+run_script("06_logistic_regression.R", env06)   # must run before 07 (07 reads figures/logistic_models.rds)
+run_script("07_budget_inputs.R", env07)
+```
+
+```{r}
+#| label: prep
+#| include: false
+
+# ---------- small formatting helpers ----------
+usd  <- function(x, d = 0) paste0("\\$", formatC(x, format = "f", digits = d, big.mark = ","))
+pct  <- function(x, d = 1) paste0(formatC(100 * x, format = "f", digits = d), "%")
+num  <- function(x, d = 2) formatC(x, format = "f", digits = d)
+big  <- function(x) formatC(x, format = "d", big.mark = ",")
+fdate <- function(d) gsub(" 0(\\d),", " \\1,", format(d, "%B %d, %Y"))
+
+# ---------- data facts (objects from 01 live in the global environment) ----------
+split_date <- get("cutoff", envir = globalenv())          # the Date set in 01
+n_tx_rows  <- nrow(tx)
+date_min   <- min(tx$date)
+date_max   <- max(tx$date)
+n_hh_all   <- n_distinct(tx$household_id)
+n_hh       <- nrow(customers)
+n_model    <- nrow(pca_data)
+n_new_in_holdout <- sum(!unique(holdout_tx$household_id) %in% customers$household_id)
+overall_return   <- mean(pca_data$retained)
+demo_share       <- mean(customers$has_demographics)
+
+# ---------- segment numbering ----------
+# k-means numbers its clusters arbitrarily. Segments are numbered by median-style
+# behavior: 1 = most frequent shoppers ... k = least frequent (matches the notes).
+k_final     <- env05$chosen_k
+raw_cl      <- env05$km$cluster
+freq_z      <- env05$z[, "frequency"]
+raw_order   <- as.integer(names(sort(tapply(freq_z, raw_cl, mean), decreasing = TRUE)))
+raw_to_seg  <- setNames(seq_along(raw_order), raw_order)
+map_seg     <- function(raw) unname(raw_to_seg[as.character(raw)])
+mapping_is_identity <- all(raw_order == seq_along(raw_order))
+
+seg_text  <- env05$segment_text |> rename(segment = cluster) |> arrange(segment)
+seg_names <- seg_text$segment_name
+seg_lab   <- paste0(seq_along(seg_names), ". ", seg_names)
+
+seg_df <- pca_data |>
+  mutate(segment = map_seg(raw_cl)) |>
+  bind_cols(scores |> select(PC1:PC3))
+
+seg_numbers <- env05$numbers |>
+  mutate(segment = map_seg(cluster)) |>
+  arrange(segment) |>
+  select(segment, everything(), -cluster)
+
+bi <- env07$budget_inputs |>
+  mutate(segment = map_seg(cluster)) |>
+  arrange(segment) |>
+  select(segment, everything(), -cluster)
+
+# ---------- the budget decision ----------
+alloc <- tibble(segment = 1:3, allocation = c(300000, 600000, 100000))
+stopifnot(sum(alloc$allocation) == 1e6, nrow(bi) == 3)
+budget <- bi |>
+  left_join(alloc, by = "segment") |>
+  mutate(pct_budget = allocation / sum(allocation),
+         seg_name   = seg_names[segment])
+per_hh_sample <- 1e6 / n_hh
+
+# ---------- segment profile on the standardized variables ----------
+z_means <- as_tibble(env05$z) |>
+  mutate(segment = map_seg(raw_cl)) |>
+  group_by(segment) |>
+  summarize(across(everything(), mean), .groups = "drop")
+z_long   <- z_means |> pivot_longer(-segment, names_to = "variable", values_to = "z_mean")
+z_spread <- z_long |>
+  group_by(variable) |>
+  summarize(spread = max(z_mean) - min(z_mean), .groups = "drop") |>
+  arrange(desc(spread))
+
+# ---------- PCA ----------
+n_eig1 <- sum(var_table$eigenvalue > 1)
+describe_pc <- function(pc, thr = 0.3) {
+  l <- loadings |>
+    transmute(variable, value = .data[[pc]]) |>
+    filter(abs(value) >= thr) |>
+    arrange(desc(abs(value)))
+  fmt <- function(d) if (nrow(d) == 0) "none" else
+    paste0(d$variable, " (", sprintf("%+.2f", d$value), ")", collapse = ", ")
+  list(pos = fmt(filter(l, value > 0)), neg = fmt(filter(l, value < 0)))
+}
+pc1_desc <- describe_pc("PC1"); pc2_desc <- describe_pc("PC2"); pc3_desc <- describe_pc("PC3")
+
+pc1_sign <- sign(loadings$PC1[loadings$variable == "frequency"])
+pc1_dir  <- if (pc1_sign > 0) "more frequent, broader shopping" else "less frequent, narrower shopping"
+cor_pc1  <- cor(scores$PC1, pca_input)[1, ]
+pc1_info <- loadings |>
+  transmute(variable, loading = PC1,
+            correlation = unname(cor_pc1[variable]),
+            contribution = 100 * PC1^2)
+
+pc1_quartiles <- seg_df |>
+  mutate(q = ntile(PC1 * pc1_sign, 4)) |>
+  group_by(q) |>
+  summarize(households = n(), return_rate = mean(retained), .groups = "drop") |>
+  mutate(q = c("1 (least engaged)", "2", "3", "4 (most engaged)"))
+
+pc_by_seg <- seg_df |>
+  group_by(segment) |>
+  summarize(PC1 = mean(PC1 * pc1_sign), PC2 = mean(PC2), PC3 = mean(PC3), .groups = "drop")
+
+# ---------- k-means ----------
+diag_orig  <- env03$diagnostics |> filter(representation == "Original (scaled)")
+row_k3     <- diag_orig |> filter(k == k_final)
+best_sil_k <- diag_orig$k[which.max(diag_orig$avg_silhouette)]
+agree_k3   <- env03$agreement |> filter(k == k_final) |> pull(ari_original_vs_pca)
+wss_tbl    <- diag_orig |> arrange(k) |> mutate(drop_pct = 1 - tot_withinss / lag(tot_withinss))
+wss_to_k   <- wss_tbl$drop_pct[wss_tbl$k == k_final]
+wss_after  <- max(wss_tbl$drop_pct[wss_tbl$k > k_final], na.rm = TRUE)
+
+sil_sentence <- if (best_sil_k == k_final) {
+  paste0("Average silhouette width is highest at k = ", k_final,
+         " on the original variables (", num(row_k3$avg_silhouette, 2), ").")
+} else {
+  paste0("Average silhouette width peaks at k = ", best_sil_k, " (",
+         num(max(diag_orig$avg_silhouette), 2), "), while k = ", k_final, " has ",
+         num(row_k3$avg_silhouette, 2),
+         ", so silhouette alone does not settle the choice and size, stability and actionability carry more weight.")
+}
+usable_sentence <- if (isTRUE(row_k3$usable)) {
+  paste0("k = ", k_final, " passes all four screening rules")
+} else {
+  paste0("k = ", k_final, " misses at least one screening rule (see the table), so the choice rests more heavily on actionability")
+}
+
+# ---------- logistic regression ----------
+preds       <- env06$predictors
+prob_cutoff <- env06$cutoff
+n_train     <- nrow(env06$train)
+n_test      <- nrow(env06$test)
+test_auc    <- env06$test_auc$.estimate
+test_acc    <- env06$test_accuracy
+maj         <- env06$test_majority
+cv_auc      <- env06$cv_metrics |> filter(.metric == "roc_auc") |> pull(mean)
+tm          <- env06$test_metrics_tbl
+get_tm      <- function(m) tm$.estimate[tm$.metric == m]
+best_youden <- env06$best_cutoff$cutoff[1]
+or_b  <- env06$or_baseline
+or_m2 <- env06$or_model2
+or_m4 <- env06$or_model4
+mc    <- env06$model_comparison
+or_txt <- function(tbl, term) {
+  r <- tbl[tbl$term == term, ]
+  if (nrow(r) == 0) return("not in this model")
+  sprintf("OR %.2f (95%% CI %.2f to %.2f)", r$odds_ratio_return, r$ci_low, r$ci_high)
+}
+ref_odds <- or_m4$odds_ratio_return[or_m4$term == "(Intercept)"]
+ref_prob <- ref_odds / (1 + ref_odds)
+
+lrt1   <- broom::tidy(env06$lrt_orig_clusters); p_lrt1 <- lrt1$p.value[2]
+lrt2   <- broom::tidy(env06$lrt_pca_clusters);  p_lrt2 <- lrt2$p.value[2]
+best_aic_model <- mc$model[which.min(mc$aic)]
+big_vif <- max(env06$vif_redundancy$vif)
+big_vif_txt <- if (is.infinite(big_vif) || big_vif > 1e6) "effectively infinite" else num(big_vif, 1)
+pc_effects <- or_m2 |> filter(str_detect(term, "^PC")) |> mutate(size = abs(log(odds_ratio_return)))
+top_pc <- pc_effects$term[which.max(pc_effects$size)]
+
+# ---------- performance inside each segment (held-out households, baseline model) ----------
+test_seg <- bind_cols(env06$test2 |> select(household_id, cluster), env06$models[[1]]$preds) |>
+  mutate(raw = as.integer(str_remove(as.character(cluster), "cluster_")),
+         segment = map_seg(raw))
+safe <- function(expr) suppressWarnings(tryCatch(expr, error = function(e) NA_real_))
+perf_row <- function(d) tibble(
+  Households = nrow(d),
+  not_returned = sum(d$retained == "not_returned"),
+  observed = mean(d$retained == "returned"),
+  predicted = mean(d$.pred_returned),
+  AUC = safe(roc_auc_vec(d$retained, d$.pred_returned)),
+  Sensitivity = safe(sens_vec(d$retained, d$.pred_class)),
+  Specificity = safe(spec_vec(d$retained, d$.pred_class))
+)
+seg_perf <- bind_rows(
+  test_seg |> group_by(segment) |> group_modify(~ perf_row(.x)) |> ungroup() |>
+    mutate(Segment = seg_lab[segment]) |> select(-segment),
+  perf_row(test_seg) |> mutate(Segment = "All households")
+) |> select(Segment, everything())
+seg_auc <- seg_perf |> filter(Segment != "All households", !is.na(AUC))
+seg_auc_sentence <- if (nrow(seg_auc) > 0) {
+  paste0("Within-segment AUC ranges from ", num(min(seg_auc$AUC), 2), " (", seg_auc$Segment[which.min(seg_auc$AUC)],
+         ") to ", num(max(seg_auc$AUC), 2), " (", seg_auc$Segment[which.max(seg_auc$AUC)],
+         "), against ", num(test_auc, 2), " overall.")
+} else {
+  "Within-segment AUC could not be computed because a segment's test households all share one outcome."
+}
+```
+
+# 1. Executive summary
+
+The company asked three questions: what kinds of customers it has, which of them are likely to return, and how a \$1,000,000 marketing budget should be spread across them. This report answers them with the `completejourney` data. It uses `transactions_sample` (`r big(n_tx_rows)` line items from `r fdate(date_min)` to `r fdate(date_max)`), because the full transactions download failed. Customer behavior is measured from January 1 to `r format(split_date, "%B %d")`; the outcome is whether a household bought anything again between October 1 and `r format(date_max, "%B %d")`.
+
+**What the analysis found**
+
+- **Customers.** `r big(n_model)` households made at least one purchase in the feature period, and `r pct(overall_return)` of them returned in the holdout period. PCA condenses seven correlated behavior measures into a few components. PC1 alone explains `r pct(var_table$prop_var[1], 0)` of the variation and works as an overall *engagement* axis: how often and how broadly a household shops.
+- **Segments.** K-means with k = `r k_final` on the standardized behavior variables gives three groups that are large, stable, and can be treated differently: `r seg_names[1]` (`r pct(bi$pct_customers[1], 0)` of customers), `r seg_names[2]` (`r pct(bi$pct_customers[2], 0)`), and `r seg_names[3]` (`r pct(bi$pct_customers[3], 0)`). Observed return rates in the holdout period are `r pct(bi$observed_return_rate[1], 0)`, `r pct(bi$observed_return_rate[2], 0)` and `r pct(bi$observed_return_rate[3], 0)` respectively.
+- **Return model.** A logistic regression on `r length(preds)` behavior variables (`r paste(preds, collapse = ", ")`) reaches a held-out ROC-AUC of `r num(test_auc, 3)` and `r pct(test_acc)` accuracy at a `r num(prob_cutoff, 2)` cutoff, compared with `r pct(maj)` for always guessing the majority class. Recency (`r or_txt(or_b, "recency")`) and frequency (`r or_txt(or_b, "frequency")`) are the strongest predictors.
+- **Do clusters or PCA help?** Adding the clusters to the original variables `r if (p_lrt1 < 0.05) "significantly improves" else "does not significantly improve"` model fit (likelihood-ratio p = `r format.pval(p_lrt1, digits = 2, eps = 0.001)`); test AUC moves from `r num(mc$test_auc[1], 3)` to `r num(mc$test_auc[4], 3)`. PC scores alone reach a test AUC of `r num(mc$test_auc[2], 3)` with no multicollinearity, because components are uncorrelated by construction.
+- **Budget.** The recommended split is **`r usd(alloc$allocation[1])`** for `r seg_names[1]` (`r pct(budget$pct_budget[1], 0)`), **`r usd(alloc$allocation[2])`** for `r seg_names[2]` (`r pct(budget$pct_budget[2], 0)`), and **`r usd(alloc$allocation[3])`** for `r seg_names[3]` (`r pct(budget$pct_budget[3], 0)`). The largest amount goes to the middle segment, where marketing has the most room to change behavior, rather than to the segment most likely to return anyway.
+
+The full allocation table, with the reasoning behind each line, is in Section 2.
+
+# 2. Marketing strategy and \$1 million budget allocation table
+
+## Strategy
+
+The goals are to maximize long-term customer value, reduce churn, and keep marketing costs under control. The three segments map onto three roles, summarized in the strategic framework below.
+
+| Segment | Strategic goal | Budget logic |
+|:--|:--|:--|
+| 1. `r seg_names[1]` (high-value, loyal) | **Protect and keep them.** They already shop often, and recency and frequency were the strongest predictors of returning in the model. | Moderate, efficient investment. Fund a frequency rewards program (for example, a reward for 5 purchases in a month) and reach out when a customer's visit frequency dips. Avoid broad discounts, since these customers already return. |
+| 2. `r seg_names[2]` (middle, growth) | **Grow them.** Encourage more frequent visits and wider variety to move them toward Segment 1 behavior. | Largest allocation. They are the most inconsistent group, so extra spending is most likely to change what they do. Fund the same rewards program, advertising of product variety, and cross-promotion discounts on departments they do not buy from yet. Those discounts may not pay for themselves on their own, but they may help move customers up to Segment 1. |
+| 3. `r seg_names[3]` (low-value, unlikely to return) | **Control costs.** Build awareness and encourage some extra spending without heavy investment. | Smallest allocation. Use low-cost, mostly automated communication such as awareness messages and offers on items they already buy. The model shows they have the lowest odds of returning, so avoid expensive outreach. |
+
+```{r}
+#| label: tbl-budget
+#| tbl-cap: "Allocation of the \\$1,000,000 marketing budget"
+#| tbl-colwidths: [11, 8, 8, 8, 25, 9, 7, 24]
+
+budget_actions <- c(
+  "Frequency rewards program (for example, a reward for 5 trips per month), early access to new products, and automated outreach when visit frequency dips. Avoid broad discounting.",
+  "Frequency rewards program, advertising that highlights product variety, and cross-promotion discounts in departments they do not currently shop.",
+  "Low-cost, automated awareness messages, restock reminders, and targeted offers on specific items they already buy."
+)
+budget_just <- c(
+  paste0("Moderate, efficient investment to protect and retain the highest-value segment (", usd(budget$median_spend[1], 2),
+         " median spend; ", pct(budget$predicted_return_rate[1]), " predicted return rate). Recency and frequency were the strongest predictors of retention, so spend rewards existing loyalty and catches visit-frequency dips early rather than subsidizing purchases they would make anyway."),
+  paste0("Largest allocation (", usd(budget$allocation[2] / budget$n_customers[2], 2), " per household) because this is the most inconsistent group, sitting between high-frequency loyalists and occasional shoppers (",
+         pct(budget$predicted_return_rate[2]), " predicted return rate; ", usd(budget$median_spend[2], 2), " median spend), with roughly one-third of Segment 1's odds of returning. Spend targets recency, frequency and variety to convert their steady routine into Segment 1 behavior."),
+  paste0("Smallest allocation (", usd(budget$allocation[3] / budget$n_customers[3], 2), " per household) to control costs. These households have the lowest predicted return rate (",
+         pct(budget$predicted_return_rate[3]), ") and the lowest historical spend (", usd(budget$median_spend[3], 2),
+         " median), so heavy outreach is inefficient; a modest automated budget keeps light contact instead of dropping them to zero.")
+)
+
+budget_table <- budget |>
+  transmute(
+    Segment = paste0(segment, ". ", seg_name),
+    Customers = big(n_customers),
+    `Predicted return rate` = pct(predicted_return_rate),
+    `Value measure (median spend)` = usd(median_spend),
+    `Marketing action` = budget_actions[segment],
+    Allocation = usd(allocation),
+    `Percent of budget` = pct(pct_budget, 0),
+    Justification = budget_just[segment]
+  ) |>
+  add_row(
+    Segment = "**Total**",
+    Customers = big(sum(budget$n_customers)),
+    `Predicted return rate` = pct(weighted.mean(budget$predicted_return_rate, budget$n_customers)),
+    `Value measure (median spend)` = "",
+    `Marketing action` = "",
+    Allocation = usd(sum(budget$allocation)),
+    `Percent of budget` = "100%",
+    Justification = ""
+  )
+kable(budget_table, align = "lrrrlrrl")
+```
+
+*Customers* are households in `transactions_sample`. *Predicted return rate* is the average probability from the baseline logistic model (original behavior variables only, no clusters), so it does not depend on the clustering. *Value measure* is the median household's total spending from January 1 to September 30.
+
+```{r}
+#| label: tbl-evidence
+#| tbl-cap: "Evidence behind the allocation"
+
+evidence_tbl <- budget |>
+  transmute(
+    Segment = paste0(segment, ". ", seg_name),
+    `Share of customers` = pct(pct_customers, 0),
+    `Share of sample revenue` = pct(share_of_total_spend, 0),
+    `Share of budget` = pct(pct_budget, 0),
+    `Budget per customer` = usd(allocation / n_customers, 2),
+    `Budget share ÷ customer share` = num(pct_budget / pct_customers, 2),
+    `Observed return rate (Oct–Dec)` = pct(observed_return_rate, 0),
+    `Predicted return rate` = pct(predicted_return_rate, 0),
+    `Predicted return between 30% and 70%` = pct(pct_uncertain_middle, 0)
+  )
+kable(evidence_tbl, align = "lrrrrrrrr")
+```
+
+```{r}
+#| label: fig-shares
+#| fig-cap: "Share of customers, share of sample revenue, and share of the proposed budget, by segment"
+
+budget |>
+  transmute(
+    Segment = factor(seg_lab[segment], levels = seg_lab),
+    Customers = pct_customers,
+    Revenue = share_of_total_spend,
+    Budget = pct_budget
+  ) |>
+  pivot_longer(-Segment, names_to = "measure", values_to = "share") |>
+  mutate(measure = factor(measure, levels = c("Customers", "Revenue", "Budget"))) |>
+  ggplot(aes(Segment, share, fill = measure)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.75) +
+  geom_text(aes(label = pct(share, 0)), position = position_dodge(width = 0.8),
+            vjust = -0.4, size = 3.2) +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.12))) +
+  scale_x_discrete(labels = function(x) stringr::str_wrap(x, 16)) +
+  labs(x = NULL, y = "Share of total", fill = NULL) +
+  theme_minimal()
+```
+
+## Why each segment received its allocation
+
+**`r seg_names[1]` (`r usd(alloc$allocation[1])`, `r pct(budget$pct_budget[1], 0)`).** This segment produces `r pct(budget$share_of_total_spend[1], 0)` of sample revenue and has the highest predicted return rate. Losing one of these households costs the most, so it is worth funding a loyalty program and an early-warning outreach when visits drop. Because these households are already likely to come back, the money goes to recognition and rewards for frequency rather than broad discounts.
+
+**`r seg_names[2]` (`r usd(alloc$allocation[2])`, `r pct(budget$pct_budget[2], 0)`).** These households sit in the middle on value and behavior. They shop in a steady routine but less often and across fewer departments than Segment 1, and the baseline model predicts a return rate of `r pct(budget$predicted_return_rate[2], 0)`. That gap is the opportunity: frequency rewards, variety advertising and cross-promotion discounts aim to move them toward Segment 1 behavior. Holding recency, frequency, basket size and department count fixed, their odds of returning are about a third of Segment 1's (`r or_txt(or_m4, "cluster_2")`), so they are the most inconsistent group and the one where extra spending is most likely to change what they do. They receive the largest share, `r pct(budget$pct_budget[2], 0)` of the budget against `r pct(budget$pct_customers[2], 0)` of customers, as an investment where spend can change behavior and where the result can be measured.
+
+**`r seg_names[3]` (`r usd(alloc$allocation[3])`, `r pct(budget$pct_budget[3], 0)`).** These households shop rarely, buy a narrow set of items and spend little. The model gives them the lowest odds of returning (`r or_txt(or_m4, "cluster_3")` versus Segment 1) and their median spend is only `r usd(budget$median_spend[3], 2)`, so expensive outreach is unlikely to pay back and they receive low-cost awareness messaging only. The amount is small but not zero, because cheap reminders can still win an occasional extra visit.
+
+## Why the money is not split equally
+
+An equal split would give each segment `r usd(1e6 / 3)`. That assumes the three segments have the same value, probability of returning, responsiveness to marketing, cost to reach and room to grow. The evidence table shows they do not: the segments differ in revenue share (`r pct(budget$share_of_total_spend[1], 0)`, `r pct(budget$share_of_total_spend[2], 0)` and `r pct(budget$share_of_total_spend[3], 0)`), in predicted return rate, and in how many households each contains. An equal split would also over-fund the segment whose members are least likely to respond to costly offers.
+
+## Why the highest predicted-return group does not get the most money
+
+`r seg_names[1]` has the highest predicted return rate (`r pct(budget$predicted_return_rate[1], 0)`), yet it receives `r pct(budget$pct_budget[1], 0)` of the budget, less than the middle segment. A high predicted return probability means a household is likely to come back *without* extra marketing. Discounts sent to those households are largely wasted because they subsidize purchases that would have happened anyway. The right target for incentive spending is the group where behavior can still change, so the largest allocation goes to the middle segment, and the top segment gets rewards designed to protect the relationship rather than pay for purchases it would make anyway.
+
+## How success will be measured
+
+| Segment | Main success metric | Guardrail |
+|:--|:--|:--|
+| 1. `r seg_names[1]` | Return rate and trips per household compared with a control group | Margin per trip does not fall (rewards are not just discounts) |
+| 2. `r seg_names[2]` | Extra trips per household, extra departments shopped, and the share of households that move toward Segment 1 behavior | Incremental gross margin per marketing dollar stays above 1 |
+| 3. `r seg_names[3]` | Cost per household that makes an extra visit | Cost per household stays low; no costly outreach |
+
+Across all segments the headline metric is **incremental gross margin per marketing dollar**: extra margin earned by treated households compared with a control group, divided by what was spent on them.
+
+## How to test whether the spending caused additional purchases
+
+Predicted return rates and segment differences only show association, so the allocation should be run as an experiment:
+
+1. Within each segment, randomly assign households to a treatment group or a holdout control group (for example 80/20) *before* the campaign starts. The control group receives no campaign marketing.
+2. In Segment 2, use three arms: control, frequency rewards only, and rewards plus cross-promotion. This shows which part of the spend does the work.
+3. Measure the same outcomes for treated and control households over the same period: returned or not, trips, departments shopped, and spend.
+4. The causal effect is the difference between treatment and control. Because assignment is random, differences in seasonality, prices or store events affect both groups equally.
+5. Set a reallocation rule in advance: after the test period, move money away from any arm whose incremental margin per dollar is below 1.
+
+## Assumptions behind the recommendation
+
+- Behavior from January to September predicts behavior from October to December, and the segments stay meaningful through the campaign.
+- `transactions_sample` is representative of the full customer base. The sample is a subset of transactions, so some households that look like non-returners may simply have no sampled purchases in the holdout period.
+- Segment 1 households really are likely to return without incentives. The predicted probabilities are associations, not measured responses to marketing.
+- Marketing is assumed to be more effective for the middle segment than for either extreme. This is a business judgment, not something the data proves, and it is the reason the middle segment is run as a test.
+- The predicted return rates in the table are in-sample for most households (the baseline model was trained on 75% of them), so they may be slightly optimistic.
+- Demographics are not used. Only `r pct(demo_share, 0)` of households have them, so they were left out of the PCA, the clusters and the models.
+- The \$1,000,000 applies to the whole customer base. Spread over the `r big(n_hh)` households in this sample it would be about `r usd(per_hh_sample)` per household, well above what is typical for per-customer marketing, so the **percentages** are the transferable recommendation, not the dollar amount per sample household.
+
+## What additional information would improve the decision
+
+- Cost per contact by channel, and margin by department, to turn incremental purchases into incremental profit.
+- Results from earlier campaigns (uplift data), to learn which households actually respond rather than which are merely likely to return.
+- The full transaction history rather than a sample, plus more than one year, to separate seasonal from lasting effects.
+- Demographics for more households, and coupon or promotion usage, to describe each segment's needs and sensitivity to discounts.
+- A customer lifetime value estimate, so protecting a household and growing a household can be compared in the same units.
+
+# 3. Data and customer-level feature construction
+
+## Time windows and outcome
+
+| Element | Definition |
+|:--|:--|
+| Unit of analysis | One household |
+| Feature (observation) period | January 1 to `r format(split_date, "%B %d")` |
+| Holdout period | October 1 to `r format(date_max, "%B %d")` |
+| Outcome | `retained = 1` if the household made at least one purchase in the holdout period, otherwise 0 |
+
+Features come only from the feature period, and the holdout period is used only to decide who returned. This keeps information from the future out of the features (data leakage).
+
+## The customer-level data set
+
+`transactions_sample` has one row per product in a basket, not one row per shopping trip, so a trip is identified by `basket_id`. The data contains `r big(n_tx_rows)` line items from `r big(n_hh_all)` households. Of these, `r big(n_hh)` households made at least one purchase in the feature period and form the modeling data set; `r big(n_new_in_holdout)` households appear only in the holdout period and are excluded because they have no behavioral history. In the modeling data, `r pct(overall_return)` of households returned.
+
+```{r}
+#| label: tbl-features
+#| tbl-cap: "Customer features (one row per household)"
+
+feature_defs <- tribble(
+  ~Feature, ~Definition, ~`Why it may matter`,
+  "recency", "Days between the household's last feature-period purchase and the cutoff date", "Recent shoppers are more likely to still be engaged",
+  "frequency", "Number of distinct baskets (shopping trips)", "Repeat behavior signals loyalty",
+  "monetary", "Total spending in dollars", "Historical customer value",
+  "avg_basket", "monetary ÷ frequency", "Separates big-basket from small-basket shoppers",
+  "product_diversity", "Number of distinct products bought", "Breadth of engagement",
+  "category_count", "Number of distinct product categories", "Describes the range of interests",
+  "department_count", "Number of distinct departments", "Breadth at a coarser level",
+  "demographics + has_demographics", "Household attributes from the demographics table, with a flag for whether a household has them", "Describes who the household is, but available for only some households"
+)
+kable(feature_defs)
+```
+
+```{r}
+#| label: tbl-feature-summary
+#| tbl-cap: "Behavior variables in their original units"
+
+feat_summary <- pca_data |>
+  select(all_of(behavior_vars)) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "value") |>
+  group_by(Variable) |>
+  summarize(Min = min(value), `25th pct.` = quantile(value, 0.25), Median = median(value),
+            Mean = mean(value), `75th pct.` = quantile(value, 0.75), Max = max(value),
+            .groups = "drop") |>
+  mutate(Variable = factor(Variable, levels = behavior_vars)) |>
+  arrange(Variable)
+kable(feat_summary, digits = 1, format.args = list(big.mark = ","))
+```
+
+Spending and counts are right-skewed: for most variables the mean sits above the median and the maximum is far from the 75th percentile, so a few very large households could dominate a PCA or a k-means run. All three methods therefore use `log1p()` of the behavior variables (the log of 1 + x, which handles zeros), and PCA and k-means then standardize them.
+
+```{r}
+#| label: fig-corr
+#| fig-cap: "Correlations among the (logged) behavior variables"
+#| fig-height: 4.6
+
+cor(pca_input) |>
+  as_tibble(rownames = "var1") |>
+  pivot_longer(-var1, names_to = "var2", values_to = "r") |>
+  mutate(var1 = factor(var1, levels = behavior_vars),
+         var2 = factor(var2, levels = rev(behavior_vars))) |>
+  ggplot(aes(var1, var2, fill = r)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.2f", r)), size = 3) +
+  scale_fill_gradient2(low = "#b2182b", mid = "white", high = "#2166ac",
+                       midpoint = 0, limits = c(-1, 1), name = "Correlation") +
+  labs(x = NULL, y = NULL) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+```
+
+Many of these variables move together. Households that shop more often tend to spend more and to buy from more products, categories and departments, so using all of them without care would count the same underlying behavior several times. That is the motivation for PCA in the next section and for the multicollinearity checks in Section 7.
+
+**Demographics.** Only `r pct(demo_share, 0)` of households have demographic information, so demographics are not used in the PCA, the clusters or the logistic models. The `has_demographics` flag is kept in the data so this can be revisited if more complete demographics become available.
+
+# 4. PCA and interpretation of customer-behavior dimensions
+
+## Setup
+
+PCA is run on the seven behavior variables after `log1p()` and standardization (`prcomp(center = TRUE, scale. = TRUE)`). The household id, the outcome `retained` and the demographics are not included. PCA does not know who returned; it only summarizes how customers differ in behavior.
+
+## Explained variance
+
+```{r}
+#| label: tbl-variance
+#| tbl-cap: "Variance explained by each principal component"
+
+var_tbl <- var_table |>
+  transmute(Component = PC, Eigenvalue = num(eigenvalue, 2),
+            `Variance explained` = pct(prop_var), `Cumulative` = pct(cum_var))
+kable(var_tbl, align = "lrrr")
+```
+
+```{r}
+#| label: fig-scree
+#| fig-cap: "Scree plot: variance explained by each principal component"
+
+scree_plot
+```
+
+PC1 explains `r pct(var_table$prop_var[1])` of the variance and the first three components together explain `r pct(var_table$cum_var[3])`. `r n_eig1` component(s) have an eigenvalue above 1. Three components are kept for the later steps (they are used in the k-means comparison and in the PCA-based logistic models).
+
+## Loadings
+
+```{r}
+#| label: tbl-loadings
+#| tbl-cap: "Loadings on the first three components (* = absolute value of at least 0.3)"
+
+load_tbl <- loadings |>
+  select(Variable = variable, PC1:PC3) |>
+  mutate(across(PC1:PC3, ~ paste0(sprintf("%.2f", .x), ifelse(abs(.x) >= 0.3, " *", ""))))
+kable(load_tbl, align = "lrrr")
+```
+
+```{r}
+#| label: fig-loadings
+#| fig-cap: "Variable loadings on PC1 and PC2 (arrows pointing the same way indicate positively correlated variables)"
+
+var_plot
+```
+
+```{r}
+#| label: fig-contrib
+#| fig-cap: "Contribution of each variable to PC1"
+#| fig-height: 4
+
+contrib_pc1
+```
+
+The sign of a principal component is arbitrary, so what matters is which variables move together and which move in opposite directions.
+
+## What does PC1 represent?
+
+**PC1 is an overall engagement axis: how often a household shops and how broadly it buys.** Four pieces of evidence support this reading.
+
+1. **Loadings.** Variables with large positive loadings on PC1: `r pc1_desc$pos`. Variables with large negative loadings: `r pc1_desc$neg`. Frequency, spending and the three breadth measures (products, categories, departments) all point the same way, so PC1 separates households that shop often and widely from those that shop rarely and narrowly.
+2. **Correlations.** The table below shows how closely PC1 tracks each original variable.
+3. **Segments.** In this run, higher PC1 scores mean `r pc1_dir` (the sign is arbitrary, so the scores below are oriented so that higher = more engaged). The segment averages are `r paste0(num(pc_by_seg$PC1, 2), collapse = ", ")` for Segments 1 to `r k_final`, so PC1 moves in step with the segment ordering.
+4. **Outcome.** Households in the most engaged PC1 quartile returned at `r pct(pc1_quartiles$return_rate[4], 0)` versus `r pct(pc1_quartiles$return_rate[1], 0)` in the least engaged quartile (table below).
+
+```{r}
+#| label: tbl-pc1-evidence
+#| tbl-cap: "How PC1 relates to each behavior variable"
+
+pc1_tbl <- pc1_info |>
+  transmute(Variable = variable, `PC1 loading` = num(loading, 2),
+            `Correlation with PC1 score` = num(correlation, 2),
+            `Share of PC1 (%)` = num(contribution, 1))
+kable(pc1_tbl, align = "lrrr")
+```
+
+```{r}
+#| label: tbl-pc1-quartiles
+#| tbl-cap: "Return rate by PC1 quartile (oriented so that higher = more engaged)"
+
+pc1_q_tbl <- pc1_quartiles |>
+  transmute(`PC1 quartile` = q, Households = big(households), `Observed return rate` = pct(return_rate))
+kable(pc1_q_tbl, align = "lrr")
+```
+
+**PC2 and PC3.** PC2 has large positive loadings on `r pc2_desc$pos` and large negative loadings on `r pc2_desc$neg`. PC3 has large positive loadings on `r pc3_desc$pos` and large negative loadings on `r pc3_desc$neg`. These components describe how households differ *after* overall engagement is accounted for, and they are less central to the segmentation than PC1.
+
+```{r}
+#| label: fig-pca-scores
+#| fig-cap: "Households on the first two principal components, colored by whether they returned"
+
+score_plot
+```
+
+# 5. K-means clustering and selection of `k`
+
+## Approach
+
+K-means groups households so that those in a cluster are close to one another and far from other clusters. It was run for k = 2 through 6 on two representations of the same data: the standardized original behavior variables, and the first three PC scores. Each solution is judged on five criteria:
+
+- **Elbow:** total within-cluster variation as k grows.
+- **Silhouette:** average silhouette width (how well households fit their own cluster rather than the nearest other one).
+- **Size:** whether the groups are large enough to be worth a separate action.
+- **Stability:** agreement (adjusted Rand index, ARI) between a best-of-25-starts solution and `r env03$n_runs` single random starts.
+- **Actionability:** whether the groups would be treated differently.
+
+A solution is flagged *usable* if its smallest cluster is at least `r pct(env03$min_share_ok, 0)` of households, its largest is at most `r pct(env03$max_share_ok, 0)`, its average silhouette is at least `r num(env03$min_sil_ok, 2)` and its average ARI is at least `r num(env03$min_ari_ok, 2)`. These are rules of thumb, not proofs.
+
+## Diagnostics
+
+```{r}
+#| label: tbl-kmeans
+#| tbl-cap: "K-means diagnostics for k = 2 to 6"
+
+kmeans_tbl <- env03$diagnostics |>
+  transmute(
+    Representation = representation,
+    k = if_else(representation == "Original (scaled)" & k == k_final,
+                paste0(k, " (chosen)"), as.character(k)),
+    `Variance explained` = pct(pct_var_explained),
+    `Avg. silhouette` = num(avg_silhouette, 3),
+    `Cluster sizes (large to small)` = sizes,
+    `Smallest cluster` = pct(min_share),
+    `Largest cluster` = pct(max_share),
+    `Mean ARI` = num(mean_ari, 3),
+    `Usable?` = if_else(usable, "yes", "no")
+  )
+kable(kmeans_tbl, align = "llrrlrrrl")
+```
+
+```{r}
+#| label: fig-elbow
+#| fig-cap: "Elbow plot: total within-cluster sum of squares by k"
+#| fig-height: 4.3
+
+env03$elbow_plot
+```
+
+```{r}
+#| label: fig-silhouette
+#| fig-cap: "Average silhouette width by k (dashed line = rule-of-thumb minimum)"
+#| fig-height: 4.3
+
+env03$silhouette_plot
+```
+
+```{r}
+#| label: fig-sizes
+#| fig-cap: "Cluster sizes by k and representation (dashed line = minimum acceptable share)"
+#| fig-width: 9
+#| fig-height: 5
+
+env03$size_plot
+```
+
+```{r}
+#| label: fig-stability
+#| fig-cap: "Stability across random starts (adjusted Rand index; dotted line = minimum)"
+#| fig-height: 4.3
+
+env03$stability_plot
+```
+
+## Why k = `r k_final`
+
+1. **Elbow.** Going from k = `r k_final - 1` to k = `r k_final` cuts total within-cluster variation by `r pct(wss_to_k, 0)` on the original variables, and no later step reduces it by more than `r pct(wss_after, 0)`, so each added cluster buys progressively less.
+2. **Silhouette.** `r sil_sentence`
+3. **Size and stability.** On the original variables, k = `r k_final` has a smallest cluster of `r pct(row_k3$min_share, 0)` of households and a mean ARI of `r num(row_k3$mean_ari, 2)`; `r usable_sentence`.
+4. **Actionability.** Three groups map directly onto three different budget roles (protect, grow, low-touch). More clusters would split groups that the company would not treat differently, and would make each one smaller and harder to test.
+5. **Representation.** K-means on PC1 to PC3 agrees closely with k-means on the original variables at k = `r k_final` (ARI = `r num(agree_k3, 2)`), so the PCs add little. The original standardized variables are used because they keep all seven behaviors and make the clusters easy to profile in business terms.
+
+```{r}
+#| label: fig-clusters
+#| fig-cap: "Households on PC1 and PC2, colored by the chosen k = 3 segments"
+
+seg_df |>
+  mutate(Segment = factor(segment, levels = seq_len(k_final), labels = seg_lab)) |>
+  ggplot(aes(PC1, PC2, color = Segment)) +
+  geom_point(alpha = 0.5) +
+  labs(x = paste0("PC1 (", pct(var_table$prop_var[1]), ")"),
+       y = paste0("PC2 (", pct(var_table$prop_var[2]), ")"), color = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+# 6. From clusters to meaningful business segments
+
+## Clusters versus segments
+
+A k-means cluster is only a mathematical group: households that are close together on seven standardized variables, with an arbitrary number. A *business segment* adds three things: a name that matches the evidence, a description of what the customers likely need, and a marketing action. Here each cluster became one segment, with no merging or splitting. The segments are numbered by shopping frequency (1 = most frequent), so the numbering carries meaning.
+
+```{r}
+#| label: tbl-segments
+#| tbl-cap: "Segment profile (January 1 to September 30 behavior and October to December return rate)"
+
+seg_tbl <- seg_numbers |>
+  transmute(
+    Segment = paste0(segment, ". ", seg_names[segment]),
+    Households = big(n_customers),
+    `Share of customers` = paste0(pct_customers, "%"),
+    `Median recency (days)` = num(median_recency_days, 0),
+    `Median frequency (trips)` = num(median_frequency_trips, 0),
+    `Median spend` = usd(median_monetary_usd),
+    `Mean PC scores` = pca_scores,
+    `Return rate` = paste0(return_rate_pct, "%")
+  )
+kable(seg_tbl, align = "lrrrrrlr")
+```
+
+*Recency* is the number of days between a household's last purchase and September 30 (lower = more recent). *Frequency* is the number of shopping trips. *PC scores* are each segment's average on the principal components (PC1 is the largest); the sign of each component is arbitrary. *Return rate* is the percent of households that bought again between October 1 and December 31.
+
+```{r}
+#| label: fig-profile
+#| fig-cap: "Segment profile: average standardized (logged) value of each behavior variable"
+#| fig-height: 4.6
+
+z_long |>
+  mutate(Segment = factor(segment, levels = seq_len(k_final), labels = seg_lab),
+         variable = factor(variable, levels = rev(z_spread$variable))) |>
+  ggplot(aes(Segment, variable, fill = z_mean)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.2f", z_mean)), size = 3.3) +
+  scale_fill_gradient2(low = "#b2182b", mid = "white", high = "#2166ac",
+                       midpoint = 0, name = "Mean z-score") +
+  scale_x_discrete(labels = function(x) stringr::str_wrap(x, 18)) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal()
+```
+
+Variables are ordered from the one that differs most across segments to the one that differs least. The two largest differences are in `r z_spread$variable[1]` and `r z_spread$variable[2]`, so how often households shop and how widely they buy separate the segments more than basket size or recency does.
+
+## Segment descriptions
+
+```{r}
+#| label: segment-text
+#| results: asis
+
+for (i in seq_len(nrow(seg_numbers))) {
+  s <- seg_text |> filter(segment == i)
+  n <- seg_numbers |> filter(segment == i)
+  b <- bi |> filter(segment == i)
+  cat("### Segment ", i, ": ", s$segment_name, "\n\n", sep = "")
+  cat("**Profile.** ", big(n$n_customers), " households (", n$pct_customers, "% of customers). ",
+      "Median recency ", num(n$median_recency_days, 0), " days, median frequency ",
+      num(n$median_frequency_trips, 0), " trips, median spend ", usd(n$median_monetary_usd),
+      ". Observed return rate ", n$return_rate_pct, "%; predicted return rate ",
+      pct(b$predicted_return_rate), ".\n\n", sep = "")
+  cat("**Evidence for the label.** ", s$evidence, "\n\n", sep = "")
+  cat("**Likely needs and behavior.** ", s$needs_behavior, "\n\n", sep = "")
+  cat("**Marketing action.** ", s$marketing_action, "\n\n", sep = "")
+  cat("**Ways to add value.** ", s$value_ideas, "\n\n", sep = "")
+}
+```
+
+## Which segment is most valuable, and which has the most growth opportunity?
+
+**Most valuable: `r seg_names[1]`.** It holds `r pct(bi$share_of_total_spend[1], 0)` of sample revenue from `r pct(bi$pct_customers[1], 0)` of customers, with a median spend of `r usd(bi$median_spend[1])`, and it has the highest predicted return rate. It is valuable because of its spending and frequency as well as its return rate, which is why it is called a loyal, high-value segment and not just a high-return one.
+
+**Most growth opportunity: `r seg_names[2]`.** These households have a median spend of `r usd(bi$median_spend[2])`, between the other two segments, and shop regularly. They sit well below Segment 1 in frequency and variety (median `r seg_numbers$median_frequency_trips[2]` trips versus `r seg_numbers$median_frequency_trips[1]`), and their odds of returning are about a third of Segment 1's (`r or_txt(or_m4, "cluster_2")`). Moving them toward Segment 1 behavior is the main way to raise long-term value.
+
+# 7. Logistic regression for future return
+
+## Prediction question and design
+
+The question is: *given what is known at the end of the feature period, what is the probability that a household makes at least one purchase in the holdout period?* The response is `returned` (1) versus `not_returned` (0).
+
+| Design choice | Setting |
+|:--|:--|
+| Households modeled | `r big(n_train + n_test)` (`r big(n_train)` training, `r big(n_test)` test) |
+| Split | Stratified 75% / 25%, seed 2026, so both sets keep the same return rate |
+| Cross-validation | 5 folds on the training data |
+| Predictor preparation | `log1p()`, then standardized, so each coefficient is per 1 standard deviation |
+| Predictor screening | Drop the predictor with the largest VIF until all VIFs are at most 5 |
+| Model | `glm` with a binomial family |
+
+```{r}
+#| label: tbl-balance
+#| tbl-cap: "Class balance (all modeled households)"
+
+balance_tbl <- env06$balance |>
+  transmute(Outcome = as.character(retained), Households = big(n), Share = pct(share))
+kable(balance_tbl, align = "lrr")
+```
+
+Accuracy only means something relative to the majority-class baseline: always guessing the more common outcome would be right `r pct(maj)` of the time on the test set.
+
+## Multicollinearity and predictor selection
+
+The behavior variables overlap heavily (for example, `avg_basket` is built from `monetary` and `frequency`, and the three breadth variables move together). The variance inflation factor (VIF) measures how much of a predictor is explained by the others: about 1 means no overlap, and above 5 means heavy overlap.
+
+```{r}
+#| label: tbl-vif-all
+#| tbl-cap: "VIF with all seven candidate predictors"
+
+vif_all_tbl <- env06$vif_all_candidates |> transmute(Variable = variable, VIF = num(vif, 2))
+kable(vif_all_tbl, align = "lr")
+```
+
+After dropping variables one at a time until every VIF was at most 5, the model keeps **`r paste(preds, collapse = ", ")`**.
+
+```{r}
+#| label: tbl-vif-final
+#| tbl-cap: "VIF of the predictors kept"
+
+vif_final_tbl <- env06$vif_final |> transmute(Variable = variable, VIF = num(vif, 2))
+kable(vif_final_tbl, align = "lr")
+```
+
+## Baseline model on held-out households
+
+The baseline uses only the original behavior variables (no clusters, no PC scores). Cross-validated AUC on the training data is `r num(cv_auc, 3)`. Test-set results, evaluated once at a cutoff of `r num(prob_cutoff, 2)`:
+
+```{r}
+#| label: tbl-test-metrics
+#| tbl-cap: "Baseline model: test-set performance"
+
+metrics_tbl <- tibble(
+  Metric = c("ROC-AUC (does not depend on the cutoff)",
+             paste0("Accuracy at cutoff ", num(prob_cutoff, 2)),
+             "Accuracy from always guessing the majority class",
+             "Sensitivity (share of returners correctly identified)",
+             "Specificity (share of non-returners correctly identified)",
+             "Precision (share of predicted returners who returned)",
+             "F1"),
+  Value = c(num(test_auc, 3), pct(test_acc), pct(maj),
+            num(get_tm("sens"), 3), num(get_tm("spec"), 3),
+            num(get_tm("precision"), 3), num(get_tm("f_meas"), 3))
+)
+kable(metrics_tbl, align = "lr")
+```
+
+```{r}
+#| label: tbl-confusion
+#| tbl-cap: "Confusion matrix on the test set (rows = predicted, columns = actual)"
+
+cm_tbl <- as.data.frame(env06$cm$table) |>
+  pivot_wider(names_from = Truth, values_from = Freq, names_prefix = "Actual: ") |>
+  rename(Predicted = Prediction)
+kable(cm_tbl, align = "lrr")
+```
+
+```{r}
+#| label: fig-roc
+#| fig-cap: "ROC curve on the test set"
+#| fig-width: 5.5
+#| fig-height: 5
+
+env06$roc_plot
+```
+
+```{r}
+#| label: fig-probs
+#| fig-cap: "Predicted probability of returning, by actual outcome"
+
+env06$prob_plot
+```
+
+```{r}
+#| label: fig-calibration
+#| fig-cap: "Calibration: do predicted probabilities match observed return rates?"
+#| fig-width: 5.5
+#| fig-height: 5.5
+
+env06$calibration_plot
+```
+
+The ROC curve and AUC show how well the model ranks households, independent of any cutoff. The probability histogram shows how separated returners and non-returners are, and the calibration plot checks whether a predicted 70% really corresponds to about 70% returning. Points near the dashed line mean the probabilities can be taken at face value, which matters because the budget uses probabilities directly.
+
+## The probability cutoff
+
+A cutoff turns a probability into a yes/no call, and the right value depends on which mistake costs more. Calling a household a returner when it will not return means a lapse is missed and no retention effort is made. Calling it a non-returner when it would have returned means marketing money is spent on someone who did not need it. Lowering the cutoff raises sensitivity and lowers specificity; raising it does the reverse.
+
+```{r}
+#| label: tbl-cutoffs
+#| tbl-cap: "Metrics at different cutoffs (cross-validated predictions on the training data)"
+
+cutoff_tbl <- env06$cutoff_table |>
+  mutate(Note = case_when(
+    abs(cutoff - prob_cutoff) < 1e-9 & abs(cutoff - best_youden) < 1e-9 ~ "working cutoff; maximizes Youden's J",
+    abs(cutoff - prob_cutoff) < 1e-9 ~ "working cutoff",
+    abs(cutoff - best_youden) < 1e-9 ~ "maximizes Youden's J",
+    TRUE ~ "")) |>
+  transmute(Cutoff = num(cutoff, 2), Sensitivity = num(sensitivity, 3),
+            Specificity = num(specificity, 3), Precision = num(precision, 3),
+            Accuracy = num(accuracy, 3), `Youden's J` = num(youden_j, 3), Note)
+kable(cutoff_tbl, align = "rrrrrrl")
+```
+
+```{r}
+#| label: fig-cutoffs
+#| fig-cap: "Trade-offs at different probability cutoffs (dashed line = working cutoff)"
+#| fig-height: 4.3
+
+env06$cutoff_plot
+```
+
+The classification metrics in this report use a working cutoff of `r num(prob_cutoff, 2)`. The cutoff that maximizes Youden's J (sensitivity + specificity − 1) on the cross-validated predictions is `r num(best_youden, 2)`. The cutoff only affects the confusion matrix and the metrics derived from it: the AUC, the calibration plot and the budget table all use predicted probabilities and do not change with the cutoff.
+
+## What the model says
+
+```{r}
+#| label: tbl-or-baseline
+#| tbl-cap: "Baseline model: odds ratios of returning (per 1 standard deviation of each logged predictor)"
+
+fmt_or <- function(tbl) {
+  tbl |> transmute(
+    Term = if_else(term == "(Intercept)", "Baseline odds of returning (intercept)", term),
+    `Odds ratio (returning)` = sprintf("%.2f", odds_ratio_return),
+    `95% CI` = sprintf("%.2f to %.2f", ci_low, ci_high),
+    `p-value` = format.pval(p.value, digits = 2, eps = 0.001)
+  )
+}
+kable(fmt_or(or_b), align = "lrrr")
+```
+
+Raw `glm` coefficients describe the odds of the *second* factor level, `not_returned`, so the odds ratios above have been inverted: a value above 1 means higher odds of returning, and below 1 means lower. The intercept row is the baseline odds for a household at the average of every predictor.
+
+Recency has an odds ratio of `r or_txt(or_b, "recency")`: households whose last purchase was longer ago are less likely to return. Frequency has `r or_txt(or_b, "frequency")`: more shopping trips go with higher odds of returning. These are associations, not proof that changing a behavior would cause a return.
+
+**Which customers are most likely to return?** Households that shopped recently and often. By segment, the average predicted return probability is `r pct(bi$predicted_return_rate[1], 0)` for Segment 1, `r pct(bi$predicted_return_rate[2], 0)` for Segment 2 and `r pct(bi$predicted_return_rate[3], 0)` for Segment 3, against observed return rates of `r pct(bi$observed_return_rate[1], 0)`, `r pct(bi$observed_return_rate[2], 0)` and `r pct(bi$observed_return_rate[3], 0)`.
+
+## Do PCA scores or clusters improve the model?
+
+Five models were fitted on the same training households and evaluated on the same test households. PC scores are exact combinations of the original variables, so they are compared as *alternatives* to the originals rather than added alongside them.
+
+```{r}
+#| label: tbl-model-comparison
+#| tbl-cap: "Comparison of the five models (test set at the working cutoff)"
+
+mc_tbl <- mc |>
+  transmute(Model = model, Terms = n_terms,
+            `CV AUC` = num(cv_auc, 3), `Test AUC` = num(test_auc, 3),
+            `Accuracy (%)` = num(accuracy_pct, 1),
+            Sensitivity = num(sensitivity, 3), Specificity = num(specificity, 3),
+            Precision = num(precision, 3), AIC = num(aic, 1))
+kable(mc_tbl, align = "lrrrrrrrr")
+```
+
+```{r}
+#| label: fig-compare-roc
+#| fig-cap: "ROC curves for all five models (test set)"
+#| fig-width: 8
+#| fig-height: 7
+
+env06$roc_compare_plot
+```
+
+```{r}
+#| label: fig-compare-auc
+#| fig-cap: "Cross-validated and test AUC by model"
+#| fig-width: 9
+#| fig-height: 5
+
+env06$auc_compare_plot
+```
+
+Test AUC ranges from `r num(min(mc$test_auc), 3)` to `r num(max(mc$test_auc), 3)` across the five models. With only `r big(n_test)` test households, differences of a point or two are within noise, so AIC (lowest for *`r best_aic_model`*) and the likelihood-ratio tests below are better guides.
+
+**Clusters.** Adding the clusters to the original variables `r if (p_lrt1 < 0.05) "significantly improves" else "does not significantly improve"` fit (likelihood-ratio p = `r format.pval(p_lrt1, digits = 2, eps = 0.001)`). Adding them to the PC scores `r if (p_lrt2 < 0.05) "significantly improves" else "does not significantly improve"` fit (p = `r format.pval(p_lrt2, digits = 2, eps = 0.001)`). Compared with the reference Segment 1, and holding the other predictors fixed, Segment 2 has `r or_txt(or_m4, "cluster_2")` and Segment 3 has `r or_txt(or_m4, "cluster_3")`; a household of average behavior in the reference segment has a baseline return probability of about `r pct(ref_prob, 0)`. The intervals for the two lower segments overlap, so the data do not clearly separate them from each other.
+
+**PC scores.** The PC-only model reaches a test AUC of `r num(mc$test_auc[2], 3)` with only three predictors. Among the components, `r top_pc` has the largest effect on the odds of returning (`r or_txt(or_m2, top_pc)`). Because the sign of a component is arbitrary, its direction should be read together with the loadings in Section 4.
+
+```{r}
+#| label: tbl-or-pca
+#| tbl-cap: "Model 2 (PC scores only): odds ratios of returning per 1 standard deviation of each score"
+
+kable(fmt_or(or_m2), align = "lrrr")
+```
+
+```{r}
+#| label: tbl-or-clusters
+#| tbl-cap: "Model 4 (original variables + clusters): odds ratios of returning (clusters versus cluster_1)"
+
+kable(fmt_or(or_m4), align = "lrrr")
+```
+
+### Is there multicollinearity?
+
+```{r}
+#| label: tbl-vif-models
+#| tbl-cap: "Largest VIF in each model"
+
+vif_model_tbl <- env06$vif_max_by_model |> transmute(Model = model, `Largest VIF` = num(max_vif, 2))
+kable(vif_model_tbl, align = "lr")
+```
+
+Within each model the VIFs are acceptable by construction: principal components are uncorrelated, and the original variables were screened to a VIF of at most 5. Putting the original variables and the PC scores in the *same* model is a different matter. Each PC is an exact linear combination of the logged and standardized original variables, so the largest VIF in that combined set is `r big_vif_txt`, and the coefficients would not be identifiable. That is why the models use PC scores or the original variables, not both.
+
+## Is the model equally good in every segment?
+
+A model can have a good overall AUC while performing poorly for a smaller but important segment. The baseline model was therefore scored separately within each segment on the held-out households (the clusters are used here only to *evaluate* the model, not to build it).
+
+```{r}
+#| label: tbl-segment-performance
+#| tbl-cap: "Baseline model performance within each segment (test set)"
+
+seg_perf_tbl <- seg_perf |>
+  transmute(Segment, Households = big(Households),
+            `Did not return (n)` = not_returned,
+            `Observed return rate` = pct(observed, 0),
+            `Mean predicted return` = pct(predicted, 0),
+            AUC = num(AUC, 2), Sensitivity = num(Sensitivity, 2), Specificity = num(Specificity, 2))
+kable(seg_perf_tbl, align = "lrrrrrrr")
+```
+
+`r seg_auc_sentence` Within-segment AUCs are expected to be lower than the overall AUC, because households in the same segment are more alike on recency, frequency and the other predictors, which leaves the model less to rank. Estimates are also noisy where a segment has few households or only a handful of non-returners (see the "Did not return" column), so a low or missing value in a small segment should be read as a warning about reliability rather than a definitive failure. Where the model ranks a segment poorly, its predicted probabilities should be treated as less certain in the budget decision.
+
+# 8. Use of AI and prompting
+
+## How AI was used in this project
+
+Claude (Anthropic's AI assistant) was used as a coding and writing assistant throughout. It did not run any of the analysis: Claude cannot execute R, so every script was run on my own machine, and errors and outputs were pasted back into the conversation for debugging. The division of work was:
+
+| Task | What the AI did | What the analyst did | How it was checked |
+|:--|:--|:--|:--|
+| Data and features (`01`) | Drafted the time-split code, RFM and product-breadth features | Chose the September 30 cutoff, the variables, and how to handle households without demographics | Ran the script; checked household counts, date range and return rate |
+| PCA, k-means, plots (`02`–`04`) | Drafted the scripts, the elbow, silhouette, size and ARI stability diagnostics, and the plots | Chose log transform, k = 3 and the original-variable representation | Compared diagnostics across k = 2 to 6; profiled clusters in original units |
+| Segment labels (`05`) | Drafted names, evidence, needs and actions from my notes on each cluster | Wrote the notes, edited the wording, and rejected labels the numbers did not support | Compared every claim with the segment table (for example, frequency, spend, return rate) |
+| Logistic regression (`06`) | Drafted the train/test split, cross-validation, VIF screening, cutoff table, five-model comparison | Decided the 0.40 working cutoff and which models to compare | Ran the script; examined odds ratios, calibration and per-segment results |
+| Debugging | Diagnosed the `juice()` / `retained` error and the odds-ratio direction problem | Pasted the errors and outputs | Re-ran after each fix; confirmed predicted probabilities were unchanged |
+| Budget (`07`, workbook) | Drafted the budget-input script and first-draft explanations | Chose the \$300,000 / \$600,000 / \$100,000 split and the marketing actions | Compared the allocation with the evidence table and the strategic framework |
+| This report | Drafted the Quarto document, which runs the scripts and pulls numbers from them | Reviewed, edited and approved the text and conclusions | Rendered the report and checked that statements matched the tables |
+
+**Two errors the AI helped catch.** First, `glm` models the *second* factor level (`not_returned`), so raw coefficients and odds ratios described the odds of *not* returning even though predicted probabilities were correct. The `or_returning()` function now inverts them. Second, a `juice()` call on the `retained` outcome failed and was replaced. Both were found by running the code and reading the output, not by reasoning about it alone.
+
+## How prompting was approached
+
+- **Give the full context.** Each request included the assignment, the report structure, the data set (`completejourney`, with `transactions_sample` because the full download failed), and the project layout (an R project on GitHub, scripts numbered 01 to 07, outputs saved to `figures/`).
+- **State preferences and constraints.** Prompts asked for tables and saved files, for scripts that write to `figures/`, and for decisions to be explained so they could be defended in the report.
+- **Work in small steps and feed results back.** One script at a time, then pasted errors and console output, then the next step. Because Claude cannot run R, this loop was the only way the code was tested.
+- **Carry context between chats.** When the work moved to a new conversation, a short summary of the project, fixes, results and open items was pasted in so that earlier decisions were not lost.
+- **Ask for evidence, not conclusions.** Prompts asked for numbers, plots and diagnostics first, and the analyst wrote the interpretation, because the assignment's point is that machine learning produces evidence, not decisions.
+
+## Limits of the AI and how they were handled
+
+- **It cannot run the code.** Anything that depended on actual results (accuracy, AUC, loadings, cluster sizes, return rates) was left for the scripts to compute. The report fills those values in from the scripts rather than from the AI's guesses.
+- **Drafted text can be wrong or too confident.** The segment descriptions were drafted from my notes and hedged with words like "likely" and "probably" where they are inferences. Each was checked against the numbers: for example, Segment 1 has the highest frequency, spend and return rate, and Segment 3 the lowest.
+- **It can mistake association for causation.** Odds ratios and predicted return rates describe patterns in past behavior. The report therefore proposes a randomized holdout experiment before treating the budget as causal.
+- **Judgment stayed with the analyst.** The number of clusters, the segment names, the cutoff and the \$1,000,000 allocation are decisions that were made and defended by the analyst, using the AI's output as input rather than as the answer.
+- **Disclosure.** AI assistance in drafting code and text is disclosed here, and all code and conclusions were reviewed and run by the author.
+
+# Appendix: reproducing this report {.unnumbered}
+
+This report runs the project scripts and reports their results; nothing is hard-coded except the budget decision (\$300,000 / \$600,000 / \$100,000) and the written interpretation. Keep the `.qmd` in the project root and render it with `quarto render project_3_customer_segmentation_retention.qmd`.
+
+| Script | Purpose |
+|:--|:--|
+| `01_build_customer_data.R` | Time windows, outcome, and one row per household |
+| `02_pca.R` | PCA on the seven behavior variables |
+| `03_kmeans.R` | K-means for k = 2 to 6 with elbow, silhouette, size and stability diagnostics |
+| `04_cluster_visualization.R` | Plots for the chosen k = 3 |
+| `05_segment_table.R` | Segment report and written labels |
+| `06_logistic_regression.R` | Baseline model and the five-model comparison |
+| `07_budget_inputs.R` | Customers, predicted return rate and spend by segment for the budget table |
+
+Generated tables and plots are written to `figures/`. Rendered with `r R.version.string`.

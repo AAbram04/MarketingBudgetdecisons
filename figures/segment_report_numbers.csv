@@ -1,0 +1,4 @@
+cluster,segment_name,n_customers,pct_customers,median_recency_days,median_frequency_trips,median_monetary_usd,return_rate_pct,pca_scores
+1,Frequent Variety Shoppers,904,38.8,6,24,123.75,98.8,"PC1 = 2.24, PC2 = 0.09, PC3 = 0"
+2,Steady Mainstream Shoppers,898,38.6,23,9,35.74,86.2,"PC1 = -0.31, PC2 = -0.09, PC3 = -0.05"
+3,Occasional Specific-Item Shoppers,526,22.6,79,2,7.2,62.5,"PC1 = -3.32, PC2 = 0, PC3 = 0.07"
