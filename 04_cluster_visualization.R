@@ -15,8 +15,8 @@ dir.create("figures", showWarnings = FALSE)
 
 # -----------------------------------------------------------------------------
 # 0. Settings
-#    use_pca_input = FALSE -> cluster the original standardized variables
-#    use_pca_input = TRUE  -> cluster the first n_pcs principal components
+#    use_pca_input = FALSE #-> cluster the original standardized variables
+    use_pca_input = TRUE  #-> cluster the first n_pcs principal components
 #    Match whichever version you chose in 03_kmeans.R.
 # -----------------------------------------------------------------------------
 chosen_k      <- 3

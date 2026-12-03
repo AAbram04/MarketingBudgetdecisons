@@ -11,7 +11,7 @@
 # 0. Setup
 # -----------------------------------------------------------------------------
 # Install once, then leave commented out so it doesn't reinstall every run
-# install.packages(c("completejourney", "tidyverse", "tidymodels", "factoextra"))
+#install.packages(c("completejourney", "tidyverse", "tidymodels", "factoextra"))
 
 library(completejourney)
 library(tidyverse)
